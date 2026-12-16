@@ -2,7 +2,7 @@
 import customtkinter as ctk
 from tkinter import messagebox, filedialog
 from datetime import date
-import csv
+import logging
 
 from database.db import (
     set_budget,
@@ -14,6 +14,7 @@ from database.db import (
     delete_savings_goal,
     get_report_data
 )
+from utils.export import export_report_csv, export_report_pdf
 
 
 # ==========================================
@@ -25,6 +26,7 @@ CARD = "#172337"
 ACCENT = "#60A5FA"
 GREEN = "#34D399"
 RED = "#F87171"
+logger = logging.getLogger(__name__)
 
 
 def make_heading(parent, title, subtitle):
@@ -150,7 +152,7 @@ class BudgetPage(ctk.CTkFrame):
 
             set_budget(
                 self.category.get(),
-                float(self.amount.get()),
+                self.amount.get().strip(),
                 month
             )
 
@@ -178,13 +180,21 @@ class BudgetPage(ctk.CTkFrame):
 
     def refresh(self):
 
-        for widget in self.budget_list.winfo_children():
-            widget.destroy()
-
         try:
             budgets = get_budgets(self.month.get())
-        except Exception:
-            budgets = []
+        except Exception as error:
+            logger.exception("Unable to refresh budgets")
+            for widget in self.budget_list.winfo_children():
+                widget.destroy()
+            ctk.CTkLabel(
+                self.budget_list,
+                text=f"Unable to load budgets: {error}",
+                text_color=RED
+            ).pack(pady=25)
+            return
+
+        for widget in self.budget_list.winfo_children():
+            widget.destroy()
 
         if not budgets:
 
@@ -365,8 +375,6 @@ class SavingsPage(ctk.CTkFrame):
         try:
 
             name = self.goal_name.get().strip()
-            target = float(self.target.get())
-
             target_date = self.target_date.get().strip() or None
 
             if target_date:
@@ -374,7 +382,7 @@ class SavingsPage(ctk.CTkFrame):
 
             add_savings_goal(
                 name,
-                target,
+                self.target.get().strip(),
                 target_date
             )
 
@@ -508,15 +516,21 @@ class SavingsPage(ctk.CTkFrame):
 
         try:
 
-            add_savings_contribution(
+            applied_amount = add_savings_contribution(
                 goal_id,
-                float(amount)
+                amount.strip()
             )
 
-            messagebox.showinfo(
-                "Success",
-                "Savings contribution added!"
-            )
+            if applied_amount:
+                messagebox.showinfo(
+                    "Success",
+                    f"₹{applied_amount:,.2f} was added to the savings goal."
+                )
+            else:
+                messagebox.showinfo(
+                    "Savings Goal",
+                    "No contribution was recorded because the goal is complete."
+                )
 
             self.refresh()
 
@@ -526,6 +540,9 @@ class SavingsPage(ctk.CTkFrame):
                 "Invalid Amount",
                 str(error)
             )
+        except Exception as error:
+            logger.exception("Unable to add savings contribution")
+            messagebox.showerror("Error", str(error))
 
     def remove_goal(self, goal_id):
 
@@ -641,6 +658,7 @@ class ReportsPage(ctk.CTkFrame):
 
     def generate_report(self):
 
+        self.report_data = None
         try:
 
             start = date.fromisoformat(
@@ -700,20 +718,31 @@ class ReportsPage(ctk.CTkFrame):
             )
 
             self.report_text.configure(state="disabled")
+            return True
 
         except ValueError as error:
 
-            messagebox.showerror(
-                "Invalid Date",
-                str(error)
+            self._show_report_error("Invalid Date", str(error))
+            return False
+
+        except Exception as error:
+            logger.exception("Unable to generate financial report")
+            self._show_report_error(
+                "Report Error",
+                f"Unable to generate the report:\n{error}"
             )
+            return False
+
+    def _show_report_error(self, title, message):
+        self.report_text.configure(state="normal")
+        self.report_text.delete("1.0", "end")
+        self.report_text.insert("end", message)
+        self.report_text.configure(state="disabled")
+        messagebox.showerror(title, message)
 
     def export_csv(self):
 
-        if not self.report_data:
-            self.generate_report()
-
-        if not self.report_data:
+        if not self.generate_report():
             return
 
         path = filedialog.asksaveasfilename(
@@ -726,47 +755,18 @@ class ReportsPage(ctk.CTkFrame):
             return
 
         try:
-
-            data = self.report_data
-
-            with open(path, "w", newline="", encoding="utf-8-sig") as file:
-
-                writer = csv.writer(file)
-
-                writer.writerow(["FINTRACK FINANCIAL REPORT"])
-                writer.writerow(["Income", data["income"]])
-                writer.writerow(["Expenses", data["expenses"]])
-                writer.writerow(["Net Balance", data["balance"]])
-                writer.writerow([])
-
-                writer.writerow(["Category", "Expense Amount"])
-
-                for category, amount in data["categories"]:
-                    writer.writerow([category, amount])
-
-                writer.writerow([])
-                writer.writerow([
-                    "ID", "Type", "Category",
-                    "Amount", "Description", "Date"
-                ])
-
-                writer.writerows(data["transactions"])
-
+            export_report_csv(self.report_data, path)
             messagebox.showinfo(
                 "Success",
                 "CSV report exported successfully!"
             )
-
         except Exception as error:
-
+            logger.exception("Unable to export CSV report")
             messagebox.showerror("Export Error", str(error))
 
     def export_pdf(self):
 
-        if not self.report_data:
-            self.generate_report()
-
-        if not self.report_data:
+        if not self.generate_report():
             return
 
         path = filedialog.asksaveasfilename(
@@ -779,115 +779,19 @@ class ReportsPage(ctk.CTkFrame):
             return
 
         try:
-
-            from reportlab.lib.pagesizes import A4
-            from reportlab.platypus import (
-                SimpleDocTemplate,
-                Paragraph,
-                Spacer,
-                Table,
-                TableStyle
-            )
-            from reportlab.lib import colors
-            from reportlab.lib.styles import getSampleStyleSheet
-
-            data = self.report_data
-
-            document = SimpleDocTemplate(
-                path,
-                pagesize=A4
-            )
-
-            styles = getSampleStyleSheet()
-
-            elements = [
-                Paragraph("FinTrack Financial Report", styles["Title"]),
-                Spacer(1, 20),
-                Paragraph(
-                    f"Income: Rs. {data['income']:,.2f}",
-                    styles["Normal"]
-                ),
-                Paragraph(
-                    f"Expenses: Rs. {data['expenses']:,.2f}",
-                    styles["Normal"]
-                ),
-                Paragraph(
-                    f"Net Balance: Rs. {data['balance']:,.2f}",
-                    styles["Normal"]
-                ),
-                Spacer(1, 20),
-                Paragraph("Category-wise Expenses", styles["Heading2"])
-            ]
-
-            table_data = [["Category", "Amount"]]
-
-            for category, amount in data["categories"]:
-                table_data.append([
-                    category,
-                    f"Rs. {amount:,.2f}"
-                ])
-
-            table = Table(table_data)
-
-            table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#263A50")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-                ("PADDING", (0, 0), (-1, -1), 8)
-            ]))
-
-            elements.append(table)
-
-            elements.append(Spacer(1, 20))
-
-            elements.append(
-                Paragraph("Transaction History", styles["Heading2"])
-            )
-
-            transaction_data = [[
-                "Date", "Type", "Category", "Amount"
-            ]]
-
-            for row in data["transactions"]:
-                transaction_data.append([
-                    row[5],
-                    row[1],
-                    row[2],
-                    f"Rs. {row[3]:,.2f}"
-                ])
-
-            transaction_table = Table(
-                transaction_data,
-                repeatRows=1
-            )
-
-            transaction_table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#263A50")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-                ("FONTSIZE", (0, 0), (-1, -1), 8),
-                ("PADDING", (0, 0), (-1, -1), 6)
-            ]))
-
-            elements.append(transaction_table)
-
-            document.build(elements)
-
+            export_report_pdf(self.report_data, path)
             messagebox.showinfo(
                 "Success",
                 "PDF report exported successfully!"
             )
-
         except ImportError:
-
             messagebox.showerror(
                 "Missing Library",
                 "Install ReportLab using:\n"
                 "python3 -m pip install reportlab"
             )
-
         except Exception as error:
-
+            logger.exception("Unable to export PDF report")
             messagebox.showerror(
                 "PDF Export Error",
                 str(error)

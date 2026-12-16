@@ -2,8 +2,12 @@
 import customtkinter as ctk
 from tkinter import messagebox
 from datetime import date
+import logging
 
 from database.db import add_transaction
+
+
+logger = logging.getLogger(__name__)
 
 
 class TransactionManager:
@@ -116,10 +120,7 @@ class TransactionManager:
 
         try:
 
-            amount = float(self.amount.get())
-
-            if amount <= 0:
-                raise ValueError("Amount must be greater than zero.")
+            amount = self.amount.get().strip()
 
             transaction_date = self.transaction_date.get().strip()
 
@@ -147,4 +148,5 @@ class TransactionManager:
 
         except Exception as error:
 
+            logger.exception("Unable to save transaction")
             messagebox.showerror("Error", str(error))

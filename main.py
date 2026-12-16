@@ -1,9 +1,12 @@
 
+import logging
+
 import customtkinter as ctk
 from tkinter import messagebox
 
 # Database functions
 from database.db import (
+    create_tables,
     get_financial_summary,
     get_transactions
 )
@@ -25,6 +28,7 @@ from modules.finance_pages import (
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
+logger = logging.getLogger(__name__)
 
 
 class FinTrackApp(ctk.CTk):
@@ -769,7 +773,7 @@ class FinTrackApp(ctk.CTk):
 
         except Exception as error:
 
-            print("Dashboard refresh error:", error)
+            logger.exception("Dashboard refresh failed")
 
             messagebox.showerror(
                 "Refresh Error",
@@ -783,6 +787,7 @@ class FinTrackApp(ctk.CTk):
 
 if __name__ == "__main__":
 
+    create_tables()
     app = FinTrackApp()
 
     app.mainloop()
